@@ -730,8 +730,8 @@ HELP = """
   ← → / h l       switch status tabs
   ↑ ↓ / k j       move between cards
   +               add a Claude account
-  enter           open agent / start a TODO card
-  click           open agent or select a todo
+  enter           open Loft chat / start a TODO card
+  click           open agent chat or select a todo
   n               new TODO card (account, folder, title, prompt)
   e               rename card
   a               move agent/card to the next account (a working agent moves after its turn)
@@ -1027,7 +1027,7 @@ class Board:
             self.put(y + 1, x + width - len(ago), ago, self.muted)
             detail = card["detail"]
             if chosen and self.scr.getmaxyx()[0] >= 19 and not card["failed"]:
-                detail = "Enter to start" if card["kind"] == "todo" else "Enter to open"
+                detail = "Enter to start" if card["kind"] == "todo" else "Enter to chat"
             self.put(y + 2, x + 2, detail, self.RED if card["failed"] else self.muted, width - 2)
 
     def preview(self, card, y, width, height):
@@ -1073,7 +1073,7 @@ class Board:
             self.put(h - 2, 2, self.msg, self.RED if "error" in self.msg.lower() else self.muted, width - 4)
         keys = ["n New", "←→ Tabs", "/ Filter", "? Help", "q Quit"]
         if card:
-            keys.insert(0, "Enter Start" if card["kind"] == "todo" else "Enter Open")
+            keys.insert(0, "Enter Start" if card["kind"] == "todo" else "Enter Chat")
         if width >= 82:
             keys.insert(-2, "0–9 Accounts")
         if len("   ".join(keys)) > width - 4:
@@ -1122,14 +1122,24 @@ class Board:
             return options[int(a) - 1]
         return os.path.expanduser(a) if a and typed else None
 
-    def shell(self, cmd, env=None, cwd=None):
-        curses.def_prog_mode()
-        curses.endwin()
+    def open_chat(self, card):
+        from .task_chat import conversation
         try:
-            subprocess.call(cmd, env=env, cwd=cwd)
+            if self.mouse:
+                curses.mousemask(0)
+            curses.nonl()
+            conversation(self.scr, card)
+        except (EOFError, KeyboardInterrupt):
+            pass
         finally:
-            curses.reset_prog_mode()
-            self.scr.refresh()
+            curses.nl()
+            if self.mouse:
+                curses.mousemask(self.mouse)
+            self.scr.timeout(REFRESH_MS)
+            curses.curs_set(0)
+            board_colors(self.scr)
+            self.scr.clear()
+            self.msg = ""
 
     def click(self):
         _, x, y, _, buttons = curses.getmouse()
@@ -1209,10 +1219,11 @@ class Board:
             jid, msg = launch_todo(todo)
             if jid:
                 save_todos([t for t in load_todos() if t["id"] != todo["id"]])
+                self.open_chat({**c, "kind": "agent", "client": "claude", "id": jid, "detail": todo["prompt"]})
+                return
             self.say(msg)
             return
-        self.shell([paths.claude_bin(), "attach", c["id"]], env=account_env(c), cwd=str(HOME))
-        self.say(f"back from {c['name']}")
+        self.open_chat(c)
 
     def handle(self, ch):
         c = self.current()
