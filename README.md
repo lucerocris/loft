@@ -15,7 +15,7 @@ client's work bills the client's subscription and your side project bills yours.
   7-day usage.
 - **Voice** (optional): press V anywhere you type; transcribed locally, nothing leaves the
   machine.
-- **Terminal board**: `loft` in a terminal is a keyboard-only version of the board.
+- **Terminal board**: `loft` groups tasks by directory. Click an agent or press Enter to chat.
 
 Stdlib Python and one HTML page. No build step, no Node, no Electron.
 
@@ -136,6 +136,49 @@ loft list            # text list; --all includes old finished agents
 loft attach <name>   # open an agent in this terminal with its own account
 loft switch <name> <account> [--now]   # bill an agent to another account
 ```
+
+On the terminal board, click **+ Add account** or press **+** to select a provider.
+Click a status tab or use **←** and **→** to switch tabs.
+The **Tab** key toggles older completed tasks.
+
+The terminal board uses Loft CLI's chat UI. Install the `loft_cli` package or keep
+the `loft-cli` checkout beside this repository. Click an agent or select it with the
+arrow keys and press Enter. Esc returns to the board. Clicking a todo selects it,
+and Enter starts it and opens the new chat. Replies go to the existing background
+agent. Busy agents use Loft's prompt queue, which starts the local server if needed.
+Use `loft attach <name>` for the underlying Claude terminal if a tool needs direct input.
+
+### AI profiles in the terminal board
+
+Install the matching Loft CLI checkout with Python 3.10+ for these profiles.
+
+| Provider | Setup |
+| --- | --- |
+| Claude Code | Browser sign-in, with the existing background task queue |
+| OpenAI GPT | `OPENAI_API_KEY` |
+| Google Gemini | `GEMINI_API_KEY` |
+| DeepSeek | `DEEPSEEK_API_KEY` |
+| Groq | `GROQ_API_KEY` |
+| Anthropic API | `ANTHROPIC_API_KEY` |
+| Ollama | Run `ollama serve` locally on port 11434 |
+| LM Studio | Start the local server on port 1234 |
+
+1. Set cloud keys in the launching shell. Never paste keys into the board. For multiple
+   profiles, set names like `OPENAI_WORK_API_KEY` and select the variable during setup.
+   OpenAI requests use API billing. A ChatGPT subscription does not authenticate the API.
+2. Press **+**, choose a provider, enter a model ID or select a detected local model,
+   and give the profile a name. Choose an on-device model for offline use.
+3. Press **n** to select the profile, project directory, title and optional draft.
+   Open the task and press Enter in the composer to send. The model receives your
+   prompts and approved tool results. Approved commands run unsandboxed.
+4. Use `/tools` to switch to text only or back, `/model ID` to switch models within
+   this provider, and Esc to return. Use `/done` or **d** on the board to finish.
+
+API and local chats run in the foreground in the terminal board. After a reply they
+appear under **Needs you**. Profiles are in `ai-profiles.json` in Loft's config directory.
+Each task retains the last ten exchanges in a private plaintext file under
+`ai-tasks/` in Loft's data directory. Archiving hides the task and retains the file.
+These chats are separate from desktop, phone and background Claude jobs.
 
 Switching accounts: the account chip under an agent's title (or the ⋯ menu's "Bills to")
 lists every account with its 5h/7d usage. An idle, waiting or finished agent moves at once
