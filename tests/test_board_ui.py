@@ -6,6 +6,9 @@ from loft import board
 
 class BoardUITests(unittest.TestCase):
     def setUp(self):
+        profiles = patch("loft.native.profiles", return_value=[])
+        profiles.start()
+        self.addCleanup(profiles.stop)
         self.screen = Mock()
         self.screen.getch.return_value = 10
         self.screen.getmaxyx.return_value = (50, 94)

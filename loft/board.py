@@ -15,7 +15,7 @@ from pathlib import Path
 from . import accounts as A
 from . import browser as BR
 from . import core as C
-from . import paths
+from . import native, paths
 from . import projects as P
 from . import usage as U
 
@@ -220,6 +220,8 @@ def account_env(x):
 
 
 def account_label(x):
+    if isinstance(x, dict) and x.get("kind") == "native":
+        return x["profile"]["label"]
     acc = resolve_account(x)
     return acc["label"] if acc else "?"
 
@@ -729,7 +731,8 @@ def terminal_command(card):
 HELP = """
   ← → / h l       switch status tabs
   ↑ ↓ / k j       move between cards
-  +               add a Claude account
+  +               add an AI account or local model
+  d               mark a Loft chat done or reopen it
   enter           open Loft chat / start a TODO card
   click           open agent chat or select a todo
   n               new TODO card (account, folder, title, prompt)
@@ -844,8 +847,9 @@ class Board:
         return self.pair.get(CURSES_COLORS.get(acc["color"] if acc else "", ""), self.muted)
 
     def refresh_data(self):
-        self.cfg = A.load()
-        cards = load_cards(self.show_all_done)
+        cfg = A.load()
+        self.cfg = {**cfg, "accounts": cfg["accounts"] + native.profiles()}
+        cards = load_cards(self.show_all_done) + native.cards(self.cfg["accounts"])
         if self.view:
             cards = [c for c in cards if c["account"] == self.view]
         for card in cards:
@@ -923,9 +927,12 @@ class Board:
             if width - x < 20:
                 break
             label = fit(acc["label"], min(14, width - x - 17))
-            five, seven = usage(acc["id"])
-            pct = lambda v: v if v == "—" else v + "%"
-            segment = f"{label}  5h {pct(five)}  7d {pct(seven)}"
+            if "provider" in acc:
+                segment = f"{native.PROVIDERS[acc['provider']]} · {label}"
+            else:
+                five, seven = usage(acc["id"])
+                pct = lambda v: v if v == "—" else v + "%"
+                segment = f"{label}  5h {pct(five)}  7d {pct(seven)}"
             if i and x + len(segment) > width - 2:
                 self.put(1, x, f"+{len(accounts)-i}", self.muted)
                 break
@@ -972,7 +979,9 @@ class Board:
             x = (width - 50) // 2
             y = 6 + max(0, (height - 19 - len(accounts)) // 3)
             self.put(y + 6, x, "Account", self.muted)
-            for offset, label in ((18, "5 hours"), (35, "7 days")):
+            mixed = any("provider" in acc for acc in accounts)
+            for offset, label in ((18, "5h / Provider" if mixed else "5 hours"),
+                                  (35, "7d / Access" if mixed else "7 days")):
                 self.put(y + 6, x + offset, label, self.muted)
             for i, acc in enumerate(accounts):
                 row = y + 8 + i
@@ -981,6 +990,10 @@ class Board:
                     break
                 color = self.acc_attr(acc["id"])
                 self.put(row, x, acc["label"], color | curses.A_BOLD, 16)
+                if "provider" in acc:
+                    self.put(row, x + 18, native.PROVIDERS[acc["provider"]], color, 16)
+                    self.put(row, x + 35, native.status(acc), self.muted, width - x - 36)
+                    continue
                 for offset, value in zip((18, 35), usage(acc["id"])):
                     try:
                         filled = max(0, min(9, round(float(value) * 9 / 100)))
@@ -1035,7 +1048,11 @@ class Board:
         state = "Todo" if card["kind"] == "todo" else (card["state"] or card["col"]) + (" · live" if card["live"] else "")
         self.put(y + 1, 2, "Result" if card["col"] == "done" and card["result"] else "Details", self.CYAN | curses.A_BOLD)
         path = card["cwd"].replace(str(HOME), "~")
-        summary = f"{session_account(card)} · {state} · {card['id']} · {path}"
+        if card["kind"] == "native":
+            parts = dict.fromkeys([session_label(card), account_label(card), card["model"], path])
+            summary = " · ".join(parts)
+        else:
+            summary = f"{session_account(card)} · {state} · {card['id']} · {path}"
         self.put(y + 2, 2, summary, self.muted, width - 4)
         text = card["result"] if card["col"] == "done" and card["result"] else card["detail"]
         lines = height - y - 5 - bool(card["links"])
@@ -1128,7 +1145,11 @@ class Board:
             if self.mouse:
                 curses.mousemask(0)
             curses.nonl()
-            conversation(self.scr, card)
+            if card["kind"] == "native":
+                self.focus_task = card["id"]
+                native.conversation(self.scr, card)
+            else:
+                conversation(self.scr, card)
         except (EOFError, KeyboardInterrupt):
             pass
         finally:
@@ -1153,12 +1174,65 @@ class Board:
                 self.col = col
                 if index is not None:
                     self.sel[COLS[col][0]] = index
-                    if self.current()["kind"] == "agent":
+                    if self.current()["kind"] in ("agent", "native"):
                         self.enter()
                 return
 
+    def choose(self, title, options):
+        """Select by click, number or arrows. Scroll long model lists."""
+        if not options:
+            return None
+        index = 0
+        self.scr.timeout(-1)
+        try:
+            while True:
+                self.scr.erase()
+                h, width = self.scr.getmaxyx()
+                page = max(1, h - 4)
+                first = max(0, min(index - page + 1, len(options) - page))
+                self.put(0, 2, title, self.CYAN | curses.A_BOLD)
+                for i, option in enumerate(options[first:first + page], first):
+                    attr = self.CYAN | curses.A_BOLD if i == index else self.pair["TEXT"]
+                    self.put(2 + i - first, 2, f"{'›' if i == index else ' '} {i+1:2}   {option}", attr, width - 4)
+                self.put(h - 1, 2, "↑↓ Choose   Enter select   Esc back", self.muted)
+                ch = self.scr.getch()
+                if ch in (27, ord("q")):
+                    return None
+                if ch in (10, 13, curses.KEY_ENTER):
+                    return index
+                if ord("1") <= ch <= ord("9") and ch - ord("1") < len(options):
+                    return ch - ord("1")
+                if ch in (curses.KEY_UP, ord("k")):
+                    index = (index - 1) % len(options)
+                elif ch in (curses.KEY_DOWN, ord("j")):
+                    index = (index + 1) % len(options)
+                elif ch == curses.KEY_MOUSE:
+                    _, _, y, _, buttons = curses.getmouse()
+                    if buttons & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED) and 2 <= y < 2 + min(page, len(options)):
+                        return first + y - 2
+        finally:
+            self.scr.timeout(REFRESH_MS)
+
     def add_account(self):
         from .cli import cmd_account
+        providers = list(native.PROVIDERS)
+        choices = []
+        for provider in providers:
+            mode = "Local" if provider in native.LOCAL else "API"
+            if provider == "claude":
+                mode = "Browser sign-in"
+            if provider == "openai":
+                mode = "API key · separate from ChatGPT login"
+            choices.append(f"{native.PROVIDERS[provider]} · {mode}")
+        choice = self.choose("Add account or model", choices)
+        if choice is None:
+            return
+        provider = providers[choice]
+        if provider != "claude":
+            item = native.setup(self, provider)
+            if item:
+                self.say(f"Added {item['label']} · {native.status(item)} · n New task")
+            return
         name = self.ask("Claude account name (Esc cancels):")
         if not name:
             return self.say("Account setup cancelled")
@@ -1181,13 +1255,13 @@ class Board:
 
     def new_todo(self):
         accs = self.cfg["accounts"]
-        acc = A.get(self.view, self.cfg) if self.view else None
-        if not acc:
-            self.draw()
-            label = self.pick("account", [f"{a['label']}  {a.get('email') or ''}" for a in accs], typed=None)
-            if not label:
-                return self.say("cancelled")
-            acc = accs[[f"{a['label']}  {a.get('email') or ''}" for a in accs].index(label)]
+        choice = self.choose("New task · choose account or model", [
+            f"{native.PROVIDERS[a.get('provider', 'claude')]} · {a['label']}" +
+            (f" · {a['model']}" if a.get("model") and a["model"] != a["label"] else "")
+            for a in accs])
+        if choice is None:
+            return self.say("cancelled")
+        acc = accs[choice]
         self.draw()
         cwd = self.pick("folder", recent_dirs())
         if not cwd:
@@ -1196,6 +1270,16 @@ class Board:
         if not title:
             return self.say("cancelled")
         prompt = self.ask("prompt (empty = just a todo for now):") or ""
+        if "provider" in acc:
+            self.focus_task = native.create(acc, cwd, title, prompt)["id"]
+            self.col = 0
+            self.filter = ""
+            if self.view:
+                self.view = acc["id"]
+            self.say("Added to Todo · Enter to review and send the prompt")
+            return
+        if self.view:
+            self.view = acc["id"]
         todo = {"id": "t" + uuid.uuid4().hex[:7], "title": title, "account": acc["id"],
                 "cwd": cwd.replace(str(HOME), "~"), "prompt": prompt, "created": now_utc().isoformat()}
         todos = load_todos(); todos.append(todo); save_todos(todos)
@@ -1249,6 +1333,19 @@ class Board:
             self.enter()
         elif ch == ord("n"):
             self.new_todo()
+        elif c and c["kind"] == "native" and ch in map(ord, "easxpd"):
+            if ch == ord("e"):
+                name = self.ask("new name:", c["name"])
+                if name:
+                    native.change(c, name=name)
+            elif ch == ord("p"):
+                native.change(c, pinned=not c["pinned"])
+            elif ch == ord("d"):
+                native.change(c, col="needs" if c["col"] == "done" else "done")
+            elif ch == ord("x") and self.confirm("Archive this chat?"):
+                native.change(c, col="archived")
+            elif ch in (ord("a"), ord("s")):
+                self.say("This chat runs in the foreground. Start a new task to change providers.")
         elif ch == ord("e") and c:
             name = self.ask("new name:", c["name"])
             if name:
